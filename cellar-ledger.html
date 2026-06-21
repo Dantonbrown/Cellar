@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Cellar Ledger — Beer &amp; Mead Inventory</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://unpkg.com/tesseract.js@5/dist/tesseract.min.js"></script>
 <style>
   :root{
     --ink:#1c140f;
@@ -209,6 +210,7 @@
       <span class="mark">beer · mead · gueuze</span>
     </div>
     <div class="stats" id="stats">0 bottles · 0 entries</div>
+    <div class="stats" id="syncStatus" style="margin-top:2px;"></div>
   </header>
 
   <div class="toolbar">
@@ -225,9 +227,11 @@
     </select>
     <button class="btn ghost" id="filterStyleBtn">All styles</button>
     <button class="btn primary" id="scanBtn">📷 Scan barcode</button>
+    <button class="btn" id="labelScanBtn">📝 Scan label text</button>
     <button class="btn" id="addBtn">+ Add manually</button>
     <button class="btn ghost" id="exportBtn">Export</button>
     <button class="btn ghost" id="importBtn">Import</button>
+    <button class="btn ghost" id="settingsBtn">⚙ Storage</button>
     <input type="file" id="importFile" accept="application/json" style="display:none;">
   </div>
 
@@ -324,18 +328,212 @@
   </div>
 </div>
 
+<!-- Settings modal (GitHub storage) -->
+<div class="modal-bg" id="settingsModal">
+  <div class="modal">
+    <button class="modal-close" onclick="closeModal('settingsModal')">×</button>
+    <h2>Storage — GitHub sync</h2>
+    <p style="font-size:13px;color:var(--parchment-dim);margin-top:-6px;">
+      Store your inventory as a JSON file in a GitHub repo instead of just this browser.
+      Use a <b>fine-grained personal access token</b> scoped to only this one repo, with
+      <b>Contents: Read and write</b> permission. The token is kept only in this browser's
+      local storage and sent directly to GitHub's API — never to any third-party server.
+    </p>
+    <div class="form-grid">
+      <div>
+        <label>GitHub username/org</label>
+        <input type="text" id="gh_owner" placeholder="yourusername">
+      </div>
+      <div>
+        <label>Repo name</label>
+        <input type="text" id="gh_repo" placeholder="cellar-ledger">
+      </div>
+      <div>
+        <label>Branch</label>
+        <input type="text" id="gh_branch" placeholder="main">
+      </div>
+      <div>
+        <label>File path</label>
+        <input type="text" id="gh_path" placeholder="entries.json">
+      </div>
+      <div class="full">
+        <label>Personal access token</label>
+        <input type="text" id="gh_token" placeholder="github_pat_…">
+      </div>
+    </div>
+    <div class="scan-status" id="settingsStatus"></div>
+    <div class="modal-footer">
+      <button class="btn ghost" id="disconnectGhBtn">Disconnect / use local only</button>
+      <div style="display:flex;gap:8px;margin-left:auto;">
+        <button class="btn ghost" onclick="closeModal('settingsModal')">Cancel</button>
+        <button class="btn primary" id="saveGhBtn">Connect &amp; sync</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Label text OCR scan modal -->
+<div class="modal-bg" id="labelScanModal">
+  <div class="modal">
+    <button class="modal-close" onclick="stopLabelScanAndClose()">×</button>
+    <h2>Scan label text</h2>
+    <p style="font-size:12px;color:var(--parchment-dim);margin-top:-8px;">
+      Use this when there's no readable barcode, or the barcode lookup found nothing.
+      Frame the brewery name and beer name on the label, then capture.
+    </p>
+    <video id="labelVideo" autoplay playsinline style="width:100%;border-radius:4px;border:1px solid var(--line);background:#000;"></video>
+    <canvas id="labelCanvas" style="display:none;"></canvas>
+    <div class="modal-footer">
+      <button class="btn primary" id="captureLabelBtn">📸 Capture &amp; read</button>
+      <button class="btn ghost" onclick="stopLabelScanAndClose()">Close</button>
+    </div>
+    <div class="scan-status" id="labelScanStatus"></div>
+    <div id="labelResultBox"></div>
+  </div>
+</div>
+
 <script>
 /* ---------- storage ---------- */
 const STORE_KEY = 'cellarLedgerEntries_v1';
+const GH_CONFIG_KEY = 'cellarGithubConfig_v1';
 let entries = JSON.parse(localStorage.getItem(STORE_KEY) || '[]');
 let editingId = null;
+let ghConfig = JSON.parse(localStorage.getItem(GH_CONFIG_KEY) || 'null');
+let ghSha = null;       // current known sha of the remote file
+let ghBusy = false;
+
+function ghReady(){
+  return ghConfig && ghConfig.owner && ghConfig.repo && ghConfig.token;
+}
+
+function setSyncStatus(text, isErr){
+  const el = document.getElementById('syncStatus');
+  if(!el) return;
+  el.textContent = text;
+  el.style.color = isErr ? 'var(--bad)' : 'var(--parchment-dim)';
+}
+
+function ghApiUrl(){
+  const path = (ghConfig.path || 'entries.json').replace(/^\/+/, '');
+  return `https://api.github.com/repos/${ghConfig.owner}/${ghConfig.repo}/contents/${encodeURIComponent(path)}`;
+}
+
+async function ghLoad(){
+  if(!ghReady()) return false;
+  setSyncStatus('Syncing from GitHub…');
+  try{
+    const res = await fetch(`${ghApiUrl()}?ref=${encodeURIComponent(ghConfig.branch||'main')}`, {
+      headers:{ Authorization:`Bearer ${ghConfig.token}`, Accept:'application/vnd.github+json' }
+    });
+    if(res.status === 404){
+      // file doesn't exist yet — that's fine, we'll create it on first save
+      ghSha = null;
+      setSyncStatus('Connected to GitHub (no data file yet)');
+      return true;
+    }
+    if(!res.ok){
+      setSyncStatus(`GitHub load failed (${res.status})`, true);
+      return false;
+    }
+    const json = await res.json();
+    ghSha = json.sha;
+    const decoded = decodeURIComponent(escape(atob(json.content.replace(/\n/g,''))));
+    entries = JSON.parse(decoded || '[]');
+    localStorage.setItem(STORE_KEY, JSON.stringify(entries));
+    setSyncStatus(`Synced with GitHub · ${ghConfig.owner}/${ghConfig.repo}`);
+    return true;
+  }catch(err){
+    setSyncStatus('GitHub load error: ' + err.message, true);
+    return false;
+  }
+}
+
+async function ghSave(){
+  if(!ghReady() || ghBusy) return;
+  ghBusy = true;
+  setSyncStatus('Saving to GitHub…');
+  try{
+    const content = btoa(unescape(encodeURIComponent(JSON.stringify(entries, null, 2))));
+    const body = {
+      message: `Update cellar ledger (${entries.length} entries)`,
+      content,
+      branch: ghConfig.branch || 'main'
+    };
+    if(ghSha) body.sha = ghSha;
+    const res = await fetch(ghApiUrl(), {
+      method:'PUT',
+      headers:{ Authorization:`Bearer ${ghConfig.token}`, Accept:'application/vnd.github+json' },
+      body: JSON.stringify(body)
+    });
+    if(!res.ok){
+      const errJson = await res.json().catch(()=>({}));
+      setSyncStatus(`GitHub save failed (${res.status}): ${errJson.message||''}`, true);
+      ghBusy = false;
+      return;
+    }
+    const json = await res.json();
+    ghSha = json.content.sha;
+    setSyncStatus(`Saved to GitHub · ${ghConfig.owner}/${ghConfig.repo}`);
+  }catch(err){
+    setSyncStatus('GitHub save error: ' + err.message, true);
+  }
+  ghBusy = false;
+}
 
 function save(){
   localStorage.setItem(STORE_KEY, JSON.stringify(entries));
   render();
+  if(ghReady()) ghSave();
 }
 
 function uid(){ return 'b_' + Date.now() + '_' + Math.random().toString(36).slice(2,8); }
+
+/* ---------- settings modal (GitHub) ---------- */
+document.getElementById('settingsBtn').addEventListener('click', ()=>{
+  if(ghConfig){
+    document.getElementById('gh_owner').value = ghConfig.owner||'';
+    document.getElementById('gh_repo').value = ghConfig.repo||'';
+    document.getElementById('gh_branch').value = ghConfig.branch||'main';
+    document.getElementById('gh_path').value = ghConfig.path||'entries.json';
+    document.getElementById('gh_token').value = ghConfig.token||'';
+  }
+  document.getElementById('settingsStatus').textContent = ghReady()
+    ? `Currently connected to ${ghConfig.owner}/${ghConfig.repo}`
+    : 'Not connected — data is local to this browser only.';
+  document.getElementById('settingsModal').classList.add('open');
+});
+
+document.getElementById('saveGhBtn').addEventListener('click', async ()=>{
+  const owner = document.getElementById('gh_owner').value.trim();
+  const repo = document.getElementById('gh_repo').value.trim();
+  const branch = document.getElementById('gh_branch').value.trim() || 'main';
+  const path = document.getElementById('gh_path').value.trim() || 'entries.json';
+  const token = document.getElementById('gh_token').value.trim();
+  if(!owner || !repo || !token){
+    document.getElementById('settingsStatus').textContent = 'Owner, repo, and token are all required.';
+    return;
+  }
+  ghConfig = { owner, repo, branch, path, token };
+  localStorage.setItem(GH_CONFIG_KEY, JSON.stringify(ghConfig));
+  document.getElementById('settingsStatus').textContent = 'Connecting…';
+  const ok = await ghLoad();
+  if(ok){
+    render();
+    document.getElementById('settingsStatus').textContent = 'Connected. Existing local entries will be merged in on next save.';
+    await ghSave();
+    closeModal('settingsModal');
+  } else {
+    document.getElementById('settingsStatus').textContent = 'Could not connect. Check owner/repo/token and try again.';
+  }
+});
+
+document.getElementById('disconnectGhBtn').addEventListener('click', ()=>{
+  ghConfig = null;
+  ghSha = null;
+  localStorage.removeItem(GH_CONFIG_KEY);
+  setSyncStatus('');
+  document.getElementById('settingsStatus').textContent = 'Disconnected. Data now stays local to this browser.';
+});
 
 /* ---------- rendering ---------- */
 const grid = document.getElementById('grid');
@@ -647,7 +845,12 @@ async function lookupBarcode(code){
         <div class="lookup-result notfound">
           No catalog match for <b>${escapeHtml(code)}</b>. This is common for small/independent breweries.
           <br><button class="btn small" id="manualFillBtn" style="margin-top:8px;">Add manually with this barcode</button>
+          <button class="btn small" id="tryLabelScanBtn" style="margin-top:8px;">Try scanning label text instead</button>
         </div>`;
+      document.getElementById('tryLabelScanBtn').onclick = ()=>{
+        stopScanAndClose();
+        startLabelScan();
+      };
       document.getElementById('manualFillBtn').onclick = ()=>{
         stopScanAndClose();
         clearForm();
@@ -668,8 +871,149 @@ async function lookupBarcode(code){
   }
 }
 
+/* ---------- label text OCR scan ---------- */
+let labelStream = null;
+
+document.getElementById('labelScanBtn').addEventListener('click', startLabelScan);
+
+async function startLabelScan(){
+  document.getElementById('labelScanModal').classList.add('open');
+  document.getElementById('labelResultBox').innerHTML = '';
+  const statusEl = document.getElementById('labelScanStatus');
+  statusEl.textContent = 'Requesting camera…';
+  try{
+    labelStream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' } });
+    document.getElementById('labelVideo').srcObject = labelStream;
+    statusEl.textContent = 'Frame the label, then capture.';
+  }catch(err){
+    statusEl.textContent = 'Camera unavailable (' + err.message + '). This requires HTTPS and camera permission.';
+  }
+}
+
+function stopLabelScanAndClose(){
+  if(labelStream){
+    labelStream.getTracks().forEach(t=>t.stop());
+    labelStream = null;
+  }
+  closeModal('labelScanModal');
+}
+
+document.getElementById('captureLabelBtn').addEventListener('click', async ()=>{
+  const video = document.getElementById('labelVideo');
+  const canvas = document.getElementById('labelCanvas');
+  const statusEl = document.getElementById('labelScanStatus');
+  const resultBox = document.getElementById('labelResultBox');
+  if(!video.videoWidth){
+    statusEl.textContent = 'Camera not ready yet — wait a moment and try again.';
+    return;
+  }
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+  const snapshot = canvas.toDataURL('image/png');
+
+  statusEl.textContent = 'Reading text from label… (a few seconds)';
+  resultBox.innerHTML = '';
+  try{
+    const { data } = await Tesseract.recognize(snapshot, 'eng');
+    const rawText = (data.text || '').trim();
+    if(!rawText){
+      statusEl.textContent = 'Could not read any text. Try better lighting or a closer frame.';
+      return;
+    }
+    statusEl.textContent = 'Text read. Searching catalogs…';
+    const cleanedLines = rawText.split('\n').map(l=>l.trim()).filter(l=>l.length>1);
+    const bestGuess = cleanedLines.slice(0,3).join(' ');
+    await searchByText(bestGuess, rawText, snapshot);
+  }catch(err){
+    statusEl.textContent = 'OCR failed: ' + err.message;
+  }
+});
+
+async function searchByText(queryText, rawText, snapshot){
+  const statusEl = document.getElementById('labelScanStatus');
+  const resultBox = document.getElementById('labelResultBox');
+  let offResults = [];
+  try{
+    const res = await fetch(`https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(queryText)}&search_simple=1&action=process&json=1&page_size=5`);
+    const data = await res.json();
+    offResults = (data.products || []).slice(0,5);
+  }catch(err){ /* ignore, fall through to manual */ }
+
+  statusEl.textContent = `Recognized: "${queryText.slice(0,80)}"`;
+
+  let html = `<div class="lookup-result">
+      <div style="margin-bottom:8px;"><b>Raw text read off label:</b><br>
+      <textarea readonly style="width:100%;min-height:60px;">${escapeHtml(rawText)}</textarea></div>`;
+
+  if(offResults.length){
+    html += `<b>Possible catalog matches:</b>`;
+    offResults.forEach((p, i)=>{
+      html += `<div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+        ${p.image_front_small_url ? `<img src="${p.image_front_small_url}" style="width:36px;height:36px;object-fit:cover;border-radius:3px;">` : ''}
+        <div style="flex:1;font-size:12px;">${escapeHtml(p.product_name||'Unnamed')} — ${escapeHtml(p.brands||'')}</div>
+        <button class="btn small" data-off-idx="${i}">Use</button>
+      </div>`;
+    });
+  } else {
+    html += `<div style="margin-top:8px;color:var(--parchment-dim);">No catalog match found — typical for small/independent breweries. Fill the form manually, or use the search links below.</div>`;
+  }
+
+  html += `<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+      <a class="ext-link" target="_blank" href="https://untappd.com/search?q=${encodeURIComponent(queryText)}">Search Untappd ↗</a>
+      <a class="ext-link" target="_blank" href="https://www.beeradvocate.com/search/?q=${encodeURIComponent(queryText)}&qt=beer">Search BeerAdvocate ↗</a>
+      <button class="btn small primary" id="manualFromOcrBtn">Fill form manually with this text</button>
+    </div></div>`;
+
+  resultBox.innerHTML = html;
+
+  offResults.forEach((p,i)=>{
+    const btn = resultBox.querySelector(`[data-off-idx="${i}"]`);
+    if(btn) btn.onclick = ()=>{
+      stopLabelScanAndClose();
+      clearForm();
+      document.getElementById('f_producer').value = p.brands || '';
+      document.getElementById('f_name').value = p.product_name || '';
+      document.getElementById('f_volume').value = p.quantity || '';
+      if(p.image_front_url){
+        pendingLabelImg = p.image_front_url;
+        document.getElementById('labelPreview').src = p.image_front_url;
+        document.getElementById('labelPreviewWrap').style.display='flex';
+      } else {
+        pendingLabelImg = snapshot;
+        document.getElementById('labelPreview').src = snapshot;
+        document.getElementById('labelPreviewWrap').style.display='flex';
+      }
+      document.getElementById('entryModalTitle').textContent = 'Add Bottle';
+      openModal('entryModal');
+    };
+  });
+
+  const manualBtn = document.getElementById('manualFromOcrBtn');
+  if(manualBtn) manualBtn.onclick = ()=>{
+    stopLabelScanAndClose();
+    clearForm();
+    // best-effort split: first line as producer, second as name
+    const lines = rawText.split('\n').map(l=>l.trim()).filter(Boolean);
+    document.getElementById('f_producer').value = lines[0] || '';
+    document.getElementById('f_name').value = lines[1] || '';
+    document.getElementById('f_notes').value = 'OCR raw text:\n' + rawText;
+    pendingLabelImg = snapshot;
+    document.getElementById('labelPreview').src = snapshot;
+    document.getElementById('labelPreviewWrap').style.display='flex';
+    document.getElementById('entryModalTitle').textContent = 'Add Bottle';
+    openModal('entryModal');
+  };
+}
+
 /* ---------- init ---------- */
-render();
+(async function init(){
+  render();
+  if(ghReady()){
+    const ok = await ghLoad();
+    if(ok) render();
+  }
+})();
 </script>
 </body>
 </html>
