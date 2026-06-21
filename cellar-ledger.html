@@ -1,0 +1,675 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cellar Ledger — Beer &amp; Mead Inventory</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root{
+    --ink:#1c140f;
+    --cellar:#241a14;
+    --cellar-2:#2f2219;
+    --parchment:#f0e6d2;
+    --parchment-dim:#c9bc9f;
+    --gold:#c98a2c;
+    --gold-bright:#e3a93f;
+    --copper:#9c5a3c;
+    --line:#46362a;
+    --good:#7a9b5c;
+    --bad:#a85a4a;
+    --serif:'Iowan Old Style','Palatino Linotype',Georgia,serif;
+    --mono:'IBM Plex Mono',ui-monospace,monospace;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0;
+    background:var(--ink);
+    background-image:
+      radial-gradient(circle at 20% 10%, rgba(201,138,44,0.06), transparent 40%),
+      radial-gradient(circle at 80% 90%, rgba(156,90,60,0.08), transparent 40%);
+    color:var(--parchment);
+    font-family:var(--serif);
+    min-height:100vh;
+  }
+  .wrap{max-width:1100px;margin:0 auto;padding:28px 20px 80px;}
+
+  header{
+    display:flex;justify-content:space-between;align-items:baseline;
+    border-bottom:1px solid var(--line);
+    padding-bottom:18px;margin-bottom:24px;flex-wrap:wrap;gap:10px;
+  }
+  .brand{display:flex;align-items:baseline;gap:14px;}
+  .brand h1{
+    font-size:30px;letter-spacing:0.5px;margin:0;font-weight:600;
+    color:var(--parchment);
+  }
+  .brand .mark{color:var(--gold-bright);font-style:italic;font-weight:400;font-size:18px;}
+  .stats{font-family:var(--mono);font-size:12px;color:var(--parchment-dim);text-align:right;}
+  .stats b{color:var(--gold-bright);font-weight:600;}
+
+  .toolbar{
+    display:flex;gap:10px;flex-wrap:wrap;margin-bottom:22px;align-items:center;
+  }
+  input[type=text],input[type=number],input[type=search],select,textarea{
+    background:var(--cellar-2);
+    border:1px solid var(--line);
+    color:var(--parchment);
+    padding:9px 12px;
+    border-radius:3px;
+    font-family:var(--serif);
+    font-size:14px;
+  }
+  input::placeholder,textarea::placeholder{color:var(--parchment-dim);}
+  input:focus,select:focus,textarea:focus{outline:1px solid var(--gold);}
+
+  .btn{
+    background:var(--copper);
+    color:var(--parchment);
+    border:1px solid var(--line);
+    padding:9px 16px;
+    border-radius:3px;
+    font-family:var(--mono);
+    font-size:12px;
+    letter-spacing:0.04em;
+    text-transform:uppercase;
+    cursor:pointer;
+    transition:background .15s, transform .1s;
+  }
+  .btn:hover{background:var(--gold);color:var(--ink);}
+  .btn:active{transform:scale(0.97);}
+  .btn.ghost{background:transparent;border:1px solid var(--line);color:var(--parchment-dim);}
+  .btn.ghost:hover{border-color:var(--gold);color:var(--gold-bright);background:transparent;}
+  .btn.primary{background:var(--gold);color:var(--ink);font-weight:600;}
+  .btn.primary:hover{background:var(--gold-bright);}
+  .btn.small{padding:5px 10px;font-size:11px;}
+  .btn.danger:hover{background:var(--bad);color:var(--parchment);}
+
+  .searchbar{flex:1;min-width:200px;}
+  .searchbar input{width:100%;}
+
+  /* Grid of bottles */
+  #grid{
+    display:grid;
+    grid-template-columns:repeat(auto-fill,minmax(230px,1fr));
+    gap:16px;
+  }
+  .card{
+    background:var(--cellar-2);
+    border:1px solid var(--line);
+    border-radius:4px;
+    padding:16px;
+    position:relative;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+    transition:border-color .15s;
+  }
+  .card:hover{border-color:var(--gold);}
+  .card .qty-badge{
+    position:absolute;top:10px;right:10px;
+    background:var(--ink);border:1px solid var(--gold);
+    color:var(--gold-bright);font-family:var(--mono);font-size:11px;
+    padding:2px 8px;border-radius:10px;
+  }
+  .card .label-img{
+    width:100%;height:140px;object-fit:contain;
+    background:rgba(0,0,0,0.2);border-radius:3px;
+    border:1px solid var(--line);
+  }
+  .label-img.placeholder{
+    display:flex;align-items:center;justify-content:center;
+    color:var(--parchment-dim);font-family:var(--mono);font-size:11px;
+    height:140px;
+  }
+  .card h3{margin:0;font-size:17px;color:var(--parchment);line-height:1.25;}
+  .card .producer{color:var(--gold-bright);font-size:13px;font-style:italic;}
+  .meta-row{
+    display:flex;gap:10px;flex-wrap:wrap;
+    font-family:var(--mono);font-size:11px;color:var(--parchment-dim);
+    border-top:1px solid var(--line);padding-top:8px;
+  }
+  .meta-row span b{color:var(--parchment);}
+  .card .style-tag{
+    display:inline-block;font-family:var(--mono);font-size:10px;
+    text-transform:uppercase;letter-spacing:.04em;
+    color:var(--ink);background:var(--gold);
+    padding:2px 7px;border-radius:2px;width:fit-content;
+  }
+  .card-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:6px;}
+  .ext-link{
+    font-family:var(--mono);font-size:10px;text-decoration:none;
+    color:var(--parchment-dim);border:1px solid var(--line);
+    padding:4px 8px;border-radius:3px;
+  }
+  .ext-link:hover{color:var(--gold-bright);border-color:var(--gold);}
+
+  .empty{
+    grid-column:1/-1;text-align:center;padding:60px 20px;
+    color:var(--parchment-dim);font-style:italic;
+  }
+
+  /* Modal */
+  .modal-bg{
+    position:fixed;inset:0;background:rgba(0,0,0,0.65);
+    display:none;align-items:flex-start;justify-content:center;
+    padding:40px 16px;overflow-y:auto;z-index:50;
+  }
+  .modal-bg.open{display:flex;}
+  .modal{
+    background:var(--cellar);border:1px solid var(--gold);
+    border-radius:5px;max-width:560px;width:100%;
+    padding:24px;
+  }
+  .modal h2{margin:0 0 16px;font-size:20px;color:var(--gold-bright);
+    border-bottom:1px solid var(--line);padding-bottom:10px;}
+  .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+  .form-grid .full{grid-column:1/-1;}
+  .form-grid label{
+    font-family:var(--mono);font-size:10px;text-transform:uppercase;
+    color:var(--parchment-dim);display:block;margin-bottom:4px;letter-spacing:.04em;
+  }
+  .form-grid input,.form-grid select,.form-grid textarea{width:100%;}
+  textarea{resize:vertical;min-height:50px;}
+  .modal-footer{display:flex;justify-content:space-between;margin-top:18px;gap:8px;flex-wrap:wrap;}
+  .modal-close{
+    position:absolute;top:14px;right:18px;cursor:pointer;
+    color:var(--parchment-dim);font-size:20px;background:none;border:none;
+  }
+  .modal{position:relative;}
+
+  #scanModal .modal{max-width:480px;}
+  #reader{width:100%;border-radius:4px;overflow:hidden;border:1px solid var(--line);}
+  .scan-status{font-family:var(--mono);font-size:12px;color:var(--parchment-dim);margin-top:10px;min-height:18px;}
+  .lookup-result{
+    margin-top:12px;padding:10px;background:var(--cellar-2);
+    border:1px solid var(--line);border-radius:3px;font-size:13px;
+  }
+  .lookup-result.found{border-color:var(--good);}
+  .lookup-result.notfound{border-color:var(--bad);}
+
+  .label-pick{display:flex;gap:8px;align-items:center;}
+  .label-pick img{width:48px;height:48px;object-fit:cover;border-radius:3px;border:1px solid var(--line);}
+
+  footer{
+    text-align:center;color:var(--parchment-dim);font-family:var(--mono);
+    font-size:11px;margin-top:40px;opacity:0.7;
+  }
+  @media (max-width:520px){
+    .form-grid{grid-template-columns:1fr;}
+  }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>Cellar Ledger</h1>
+      <span class="mark">beer · mead · gueuze</span>
+    </div>
+    <div class="stats" id="stats">0 bottles · 0 entries</div>
+  </header>
+
+  <div class="toolbar">
+    <div class="searchbar">
+      <input type="search" id="search" placeholder="Search brewery, name, style…">
+    </div>
+    <select id="sortSel">
+      <option value="added_desc">Newest added</option>
+      <option value="name_asc">Name A–Z</option>
+      <option value="producer_asc">Producer A–Z</option>
+      <option value="year_desc">Year (newest)</option>
+      <option value="year_asc">Year (oldest)</option>
+      <option value="rating_desc">Rating (high)</option>
+    </select>
+    <button class="btn ghost" id="filterStyleBtn">All styles</button>
+    <button class="btn primary" id="scanBtn">📷 Scan barcode</button>
+    <button class="btn" id="addBtn">+ Add manually</button>
+    <button class="btn ghost" id="exportBtn">Export</button>
+    <button class="btn ghost" id="importBtn">Import</button>
+    <input type="file" id="importFile" accept="application/json" style="display:none;">
+  </div>
+
+  <div id="grid"></div>
+
+  <footer>Data stored locally in this browser · no server, no account · self-hosted by you</footer>
+</div>
+
+<!-- Entry modal -->
+<div class="modal-bg" id="entryModal">
+  <div class="modal">
+    <button class="modal-close" onclick="closeModal('entryModal')">×</button>
+    <h2 id="entryModalTitle">Add Bottle</h2>
+    <div class="form-grid">
+      <div class="full label-pick" id="labelPreviewWrap" style="display:none;">
+        <img id="labelPreview" src="">
+        <button class="btn small ghost" type="button" id="clearLabelBtn">Remove image</button>
+      </div>
+      <div class="full">
+        <label>Label image</label>
+        <input type="file" id="labelFile" accept="image/*">
+      </div>
+      <div>
+        <label>Brewery / Producer *</label>
+        <input type="text" id="f_producer" placeholder="3 Fonteinen">
+      </div>
+      <div>
+        <label>Name *</label>
+        <input type="text" id="f_name" placeholder="Oude Geuze">
+      </div>
+      <div>
+        <label>Style</label>
+        <input type="text" id="f_style" placeholder="Gueuze, Lambic, Mead…">
+      </div>
+      <div>
+        <label>ABV %</label>
+        <input type="number" id="f_abv" step="0.1" placeholder="6.5">
+      </div>
+      <div>
+        <label>Volume</label>
+        <input type="text" id="f_volume" placeholder="375 ml">
+      </div>
+      <div>
+        <label>Year / Vintage</label>
+        <input type="text" id="f_year" placeholder="2023">
+      </div>
+      <div>
+        <label>Batch / Lot</label>
+        <input type="text" id="f_batch" placeholder="L23B04">
+      </div>
+      <div>
+        <label>Quantity</label>
+        <input type="number" id="f_qty" min="0" value="1">
+      </div>
+      <div>
+        <label>Location</label>
+        <input type="text" id="f_location" placeholder="Cellar rack 2">
+      </div>
+      <div>
+        <label>Rating (0–5)</label>
+        <input type="number" id="f_rating" min="0" max="5" step="0.5">
+      </div>
+      <div>
+        <label>Barcode</label>
+        <input type="text" id="f_barcode" placeholder="Scanned or typed UPC">
+      </div>
+      <div class="full">
+        <label>Notes</label>
+        <textarea id="f_notes" placeholder="Tasting notes, cellar plan, where you bought it…"></textarea>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn danger ghost" id="deleteBtn" style="display:none;">Delete entry</button>
+      <div style="display:flex;gap:8px;margin-left:auto;">
+        <button class="btn ghost" onclick="closeModal('entryModal')">Cancel</button>
+        <button class="btn primary" id="saveBtn">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Scan modal -->
+<div class="modal-bg" id="scanModal">
+  <div class="modal">
+    <button class="modal-close" onclick="stopScanAndClose()">×</button>
+    <h2>Scan a barcode</h2>
+    <div id="reader"></div>
+    <div class="scan-status" id="scanStatus">Point the camera at a barcode.</div>
+    <div id="lookupResultBox"></div>
+    <div class="modal-footer">
+      <input type="text" id="manualBarcode" placeholder="Or type a barcode/UPC manually">
+      <button class="btn" id="manualLookupBtn">Look up</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ---------- storage ---------- */
+const STORE_KEY = 'cellarLedgerEntries_v1';
+let entries = JSON.parse(localStorage.getItem(STORE_KEY) || '[]');
+let editingId = null;
+
+function save(){
+  localStorage.setItem(STORE_KEY, JSON.stringify(entries));
+  render();
+}
+
+function uid(){ return 'b_' + Date.now() + '_' + Math.random().toString(36).slice(2,8); }
+
+/* ---------- rendering ---------- */
+const grid = document.getElementById('grid');
+const statsEl = document.getElementById('stats');
+const searchInput = document.getElementById('search');
+const sortSel = document.getElementById('sortSel');
+let styleFilter = null;
+
+function untappdSearchUrl(producer, name){
+  const q = encodeURIComponent(`${producer} ${name}`.trim());
+  return `https://untappd.com/search?q=${q}`;
+}
+function beerAdvocateSearchUrl(producer, name){
+  const q = encodeURIComponent(`${producer} ${name}`.trim());
+  return `https://www.beeradvocate.com/search/?q=${q}&qt=beer`;
+}
+
+function matchesSearch(e, term){
+  if(!term) return true;
+  const hay = [e.producer,e.name,e.style,e.year,e.batch,e.notes,e.location].join(' ').toLowerCase();
+  return hay.includes(term.toLowerCase());
+}
+
+function sortEntries(list){
+  const v = sortSel.value;
+  const copy = [...list];
+  switch(v){
+    case 'name_asc': copy.sort((a,b)=>(a.name||'').localeCompare(b.name||'')); break;
+    case 'producer_asc': copy.sort((a,b)=>(a.producer||'').localeCompare(b.producer||'')); break;
+    case 'year_desc': copy.sort((a,b)=>(parseInt(b.year)||0)-(parseInt(a.year)||0)); break;
+    case 'year_asc': copy.sort((a,b)=>(parseInt(a.year)||0)-(parseInt(b.year)||0)); break;
+    case 'rating_desc': copy.sort((a,b)=>(parseFloat(b.rating)||0)-(parseFloat(a.rating)||0)); break;
+    default: copy.sort((a,b)=>(b.added||0)-(a.added||0));
+  }
+  return copy;
+}
+
+function render(){
+  const term = searchInput.value.trim();
+  let list = entries.filter(e=>matchesSearch(e,term));
+  if(styleFilter) list = list.filter(e=>(e.style||'').toLowerCase()===styleFilter.toLowerCase());
+  list = sortEntries(list);
+
+  const totalBottles = entries.reduce((s,e)=>s+(parseInt(e.qty)||0),0);
+  statsEl.innerHTML = `<b>${totalBottles}</b> bottles · <b>${entries.length}</b> entries`;
+
+  if(list.length===0){
+    grid.innerHTML = `<div class="empty">No bottles yet. Scan a barcode or add one manually to start the ledger.</div>`;
+    return;
+  }
+
+  grid.innerHTML = list.map(e=>{
+    const img = e.labelImg
+      ? `<img class="label-img" src="${e.labelImg}">`
+      : `<div class="label-img placeholder">no label image</div>`;
+    const styleTag = e.style ? `<span class="style-tag">${escapeHtml(e.style)}</span>` : '';
+    const rating = e.rating ? `<span>★ <b>${e.rating}</b></span>` : '';
+    return `
+      <div class="card">
+        <span class="qty-badge">×${e.qty||0}</span>
+        ${img}
+        ${styleTag}
+        <h3>${escapeHtml(e.name||'Untitled')}</h3>
+        <div class="producer">${escapeHtml(e.producer||'Unknown producer')}</div>
+        <div class="meta-row">
+          ${e.abv? `<span>ABV <b>${e.abv}%</b></span>`:''}
+          ${e.volume? `<span><b>${escapeHtml(e.volume)}</b></span>`:''}
+          ${e.year? `<span>Vintage <b>${escapeHtml(e.year)}</b></span>`:''}
+          ${e.batch? `<span>Batch <b>${escapeHtml(e.batch)}</b></span>`:''}
+          ${rating}
+        </div>
+        <div class="card-actions">
+          <a class="ext-link" target="_blank" href="${untappdSearchUrl(e.producer,e.name)}">Untappd ↗</a>
+          <a class="ext-link" target="_blank" href="${beerAdvocateSearchUrl(e.producer,e.name)}">BeerAdvocate ↗</a>
+          <button class="btn small ghost" onclick="openEdit('${e.id}')">Edit</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function escapeHtml(s){
+  return String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+searchInput.addEventListener('input', render);
+sortSel.addEventListener('change', render);
+
+document.getElementById('filterStyleBtn').addEventListener('click', ()=>{
+  const styles = [...new Set(entries.map(e=>e.style).filter(Boolean))];
+  if(styles.length===0){ alert('No styles recorded yet.'); return; }
+  const choice = prompt('Filter by style (exact match), or leave blank for all:\n' + styles.join(', '));
+  if(choice===null) return;
+  styleFilter = choice.trim() || null;
+  document.getElementById('filterStyleBtn').textContent = styleFilter ? `Style: ${styleFilter}` : 'All styles';
+  render();
+});
+
+/* ---------- entry modal ---------- */
+const entryModal = document.getElementById('entryModal');
+const fields = ['producer','name','style','abv','volume','year','batch','qty','location','rating','barcode','notes'];
+let pendingLabelImg = null;
+
+function openModal(id){
+  document.getElementById('entryModal').classList.add('open');
+}
+function closeModal(id){
+  document.getElementById(id).classList.remove('open');
+}
+
+function clearForm(){
+  fields.forEach(f=>document.getElementById('f_'+f).value='');
+  document.getElementById('f_qty').value = 1;
+  pendingLabelImg = null;
+  document.getElementById('labelPreviewWrap').style.display='none';
+  document.getElementById('labelFile').value='';
+  document.getElementById('deleteBtn').style.display='none';
+  editingId = null;
+}
+
+document.getElementById('addBtn').addEventListener('click', ()=>{
+  clearForm();
+  document.getElementById('entryModalTitle').textContent = 'Add Bottle';
+  openModal('entryModal');
+});
+
+function openEdit(id){
+  const e = entries.find(x=>x.id===id);
+  if(!e) return;
+  clearForm();
+  editingId = id;
+  fields.forEach(f=>{ document.getElementById('f_'+f).value = e[f] ?? ''; });
+  if(e.labelImg){
+    pendingLabelImg = e.labelImg;
+    document.getElementById('labelPreview').src = e.labelImg;
+    document.getElementById('labelPreviewWrap').style.display='flex';
+  }
+  document.getElementById('entryModalTitle').textContent = 'Edit Bottle';
+  document.getElementById('deleteBtn').style.display='inline-block';
+  openModal('entryModal');
+}
+
+document.getElementById('labelFile').addEventListener('change', (ev)=>{
+  const file = ev.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = ()=>{
+    pendingLabelImg = reader.result;
+    document.getElementById('labelPreview').src = pendingLabelImg;
+    document.getElementById('labelPreviewWrap').style.display='flex';
+  };
+  reader.readAsDataURL(file);
+});
+document.getElementById('clearLabelBtn').addEventListener('click', ()=>{
+  pendingLabelImg = null;
+  document.getElementById('labelFile').value='';
+  document.getElementById('labelPreviewWrap').style.display='none';
+});
+
+document.getElementById('saveBtn').addEventListener('click', ()=>{
+  const producer = document.getElementById('f_producer').value.trim();
+  const name = document.getElementById('f_name').value.trim();
+  if(!producer || !name){ alert('Producer and Name are required.'); return; }
+
+  const data = {};
+  fields.forEach(f=>{ data[f] = document.getElementById('f_'+f).value.trim(); });
+  data.labelImg = pendingLabelImg;
+
+  if(editingId){
+    const idx = entries.findIndex(x=>x.id===editingId);
+    entries[idx] = {...entries[idx], ...data};
+  } else {
+    data.id = uid();
+    data.added = Date.now();
+    entries.push(data);
+  }
+  save();
+  closeModal('entryModal');
+});
+
+document.getElementById('deleteBtn').addEventListener('click', ()=>{
+  if(!editingId) return;
+  if(!confirm('Delete this entry permanently?')) return;
+  entries = entries.filter(x=>x.id!==editingId);
+  save();
+  closeModal('entryModal');
+});
+
+/* ---------- export / import ---------- */
+document.getElementById('exportBtn').addEventListener('click', ()=>{
+  const blob = new Blob([JSON.stringify(entries,null,2)], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `cellar-ledger-${new Date().toISOString().slice(0,10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+document.getElementById('importBtn').addEventListener('click', ()=>{
+  document.getElementById('importFile').click();
+});
+document.getElementById('importFile').addEventListener('change', (ev)=>{
+  const file = ev.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = ()=>{
+    try{
+      const imported = JSON.parse(reader.result);
+      if(!Array.isArray(imported)) throw new Error('bad format');
+      const existingIds = new Set(entries.map(e=>e.id));
+      imported.forEach(e=>{ if(!e.id || existingIds.has(e.id)) e.id = uid(); });
+      entries = entries.concat(imported);
+      save();
+      alert(`Imported ${imported.length} entries.`);
+    }catch(err){
+      alert('Could not import file: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+  ev.target.value = '';
+});
+
+/* ---------- barcode scan ---------- */
+let html5QrCode = null;
+const scanModal = document.getElementById('scanModal');
+const scanStatus = document.getElementById('scanStatus');
+const lookupBox = document.getElementById('lookupResultBox');
+
+document.getElementById('scanBtn').addEventListener('click', startScan);
+document.getElementById('manualLookupBtn').addEventListener('click', ()=>{
+  const code = document.getElementById('manualBarcode').value.trim();
+  if(code) lookupBarcode(code);
+});
+
+function startScan(){
+  scanModal.classList.add('open');
+  lookupBox.innerHTML = '';
+  scanStatus.textContent = 'Requesting camera…';
+  html5QrCode = new Html5Qrcode('reader');
+  Html5Qrcode.getCameras().then(cams=>{
+    if(!cams || cams.length===0){
+      scanStatus.textContent = 'No camera found. Use manual entry below.';
+      return;
+    }
+    const camId = cams.find(c=>/back|rear|environment/i.test(c.label))?.id || cams[cams.length-1].id;
+    html5QrCode.start(
+      camId,
+      { fps: 10, qrbox: { width: 260, height: 160 } },
+      (decodedText)=>{
+        scanStatus.textContent = `Scanned: ${decodedText}`;
+        document.getElementById('manualBarcode').value = decodedText;
+        lookupBarcode(decodedText);
+        html5QrCode.pause(true);
+        setTimeout(()=>{ try{ html5QrCode.resume(); }catch(e){} }, 2500);
+      },
+      ()=>{ /* per-frame scan failure, ignore */ }
+    ).catch(err=>{
+      scanStatus.textContent = 'Camera error: ' + err + '. Use manual entry below.';
+    });
+  }).catch(err=>{
+    scanStatus.textContent = 'Camera permission denied or unavailable. Use manual entry below.';
+  });
+}
+
+function stopScanAndClose(){
+  if(html5QrCode){
+    html5QrCode.stop().catch(()=>{}).finally(()=>{
+      html5QrCode.clear();
+      html5QrCode = null;
+    });
+  }
+  closeModal('scanModal');
+}
+
+async function lookupBarcode(code){
+  lookupBox.innerHTML = `<div class="lookup-result">Looking up ${escapeHtml(code)}…</div>`;
+  try{
+    const res = await fetch(`https://world.openfoodfacts.org/api/v0/product/${encodeURIComponent(code)}.json`);
+    const data = await res.json();
+    if(data.status === 1 && data.product){
+      const p = data.product;
+      const producer = p.brands || '';
+      const name = p.product_name || p.generic_name || '';
+      const volume = p.quantity || '';
+      const img = p.image_front_url || p.image_url || null;
+      lookupBox.innerHTML = `
+        <div class="lookup-result found">
+          <b>${escapeHtml(name || 'Unnamed product')}</b><br>
+          ${escapeHtml(producer)} ${volume? '· '+escapeHtml(volume):''}<br>
+          <button class="btn small primary" id="useResultBtn" style="margin-top:8px;">Use this → fill form</button>
+        </div>`;
+      document.getElementById('useResultBtn').onclick = ()=>{
+        stopScanAndClose();
+        clearForm();
+        document.getElementById('f_producer').value = producer;
+        document.getElementById('f_name').value = name;
+        document.getElementById('f_volume').value = volume;
+        document.getElementById('f_barcode').value = code;
+        if(img){
+          pendingLabelImg = img;
+          document.getElementById('labelPreview').src = img;
+          document.getElementById('labelPreviewWrap').style.display='flex';
+        }
+        document.getElementById('entryModalTitle').textContent = 'Add Bottle';
+        openModal('entryModal');
+      };
+    } else {
+      lookupBox.innerHTML = `
+        <div class="lookup-result notfound">
+          No catalog match for <b>${escapeHtml(code)}</b>. This is common for small/independent breweries.
+          <br><button class="btn small" id="manualFillBtn" style="margin-top:8px;">Add manually with this barcode</button>
+        </div>`;
+      document.getElementById('manualFillBtn').onclick = ()=>{
+        stopScanAndClose();
+        clearForm();
+        document.getElementById('f_barcode').value = code;
+        document.getElementById('entryModalTitle').textContent = 'Add Bottle';
+        openModal('entryModal');
+      };
+    }
+  }catch(err){
+    lookupBox.innerHTML = `<div class="lookup-result notfound">Lookup failed (offline or network blocked). Add manually with this barcode.
+      <br><button class="btn small" id="manualFillBtn2" style="margin-top:8px;">Add manually</button></div>`;
+    document.getElementById('manualFillBtn2').onclick = ()=>{
+      stopScanAndClose();
+      clearForm();
+      document.getElementById('f_barcode').value = code;
+      openModal('entryModal');
+    };
+  }
+}
+
+/* ---------- init ---------- */
+render();
+</script>
+</body>
+</html>
